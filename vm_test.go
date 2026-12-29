@@ -458,3 +458,50 @@ func TestLocIsCorrectOnError(t *testing.T) {
 		}
 	}
 }
+
+// A concatenation leaves its operands above the live registers, and a
+// metamethod is pushed at the top of the stack. If the top is not restored,
+// the metamethod's arguments land in registers that are still in use.
+func TestConcatRestoresTopForMetamethod(t *testing.T) {
+	const setup = `
+		local s = "h"
+		local function id(...) return ... end
+		local obj = setmetatable({}, {__index = function() return function() return "abc" end end})
+	`
+	tests := []struct{ name, source string }{
+		{"nested method call", `
+			local h = s .. "x"
+			local a, b = id(id(h, obj:body()))
+			assert(a == "hx" and b == "abc")`},
+		{"locals", `
+			local h = s .. "x"
+			local a, b, c = 1, 2, obj.body
+			assert(a == 1 and b == 2 and type(c) == "function")`},
+		{"table constructor", `
+			local h = s .. "x"
+			local t = {1, 2, 3, 4, obj.body}
+			assert(t[1] == 1 and t[2] == 2 and t[3] == 3 and t[4] == 4)`},
+		{"concatenated values in a table constructor", `
+			local meta = {__index = function() return "ASD" end}
+			local test = setmetatable({}, meta)
+			local x = {"a " .. test.A .. " a", "b " .. test.B .. " b"}
+			assert(x[1] == "a ASD a" and x[2] == "b ASD b")`},
+		{"newindex", `
+			local log = {}
+			local sink = setmetatable({}, {__newindex = function(_, k, v) rawset(log, k, v) end})
+			local h = s .. "x"
+			local a, b = 1, 2
+			sink.k = 99
+			assert(a == 1 and b == 2 and log.k == 99)`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			l := NewState()
+			OpenLibraries(l)
+			if err := DoString(l, setup+test.source); err != nil {
+				message, _ := l.ToString(-1)
+				t.Errorf("%v: %s", err, message)
+			}
+		})
+	}
+}
